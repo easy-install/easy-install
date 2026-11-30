@@ -15,10 +15,10 @@ pub(crate) const DEEP: usize = 3;
 pub(crate) const EXEC_MASK: u32 = 0o111;
 
 /// Extensions that denote an executable on Windows.
-pub(crate) const WINDOWS_EXE_EXTS: [&str; 6] = [".exe", ".ps1", ".bat", ".cmd", ".com", ".vbs"];
+pub(crate) const WINDOWS_EXE_EXTS: &[&str ] = &[".exe", ".ps1", ".bat", ".cmd", ".com", ".vbs"];
 
 /// Package formats `ei` does not install (it never runs a platform installer).
-pub(crate) const INSTALLER_EXTS: [&str; 11] = [
+pub(crate) const INSTALLER_EXTS: &[&str] = &[
     ".msi",
     ".msix",
     ".appx",
@@ -33,27 +33,27 @@ pub(crate) const INSTALLER_EXTS: [&str; 11] = [
 ];
 
 /// Plain-text and metadata formats that are not installable executables.
-pub(crate) const TEXT_FILE_EXTS: [&str; 19] = [
+pub(crate) const TEXT_FILE_EXTS: &[&str] = &[
     ".txt", ".md", ".json", ".xml", ".csv", ".log", ".ini", ".cfg", ".conf", ".yaml", ".yml",
     ".rsa", ".pub", ".ed25519", ".jsonl", ".json5", ".md5", ".sha256", ".sha512",
 ];
 
 /// Extensions that may be executable even without an execute bit.
-pub(crate) const MAYBE_EXECUTABLE_EXTS: [&str; 13] = [
+pub(crate) const MAYBE_EXECUTABLE_EXTS: &[&str] = &[
     ".out", ".sh", ".bash", ".zsh", ".py", ".pl", ".js", ".ts", ".jsx", ".tsx", ".wasm", ".fish",
     ".nu",
 ];
 
 /// Disk images are installed as a single file: they are never unpacked, even
 /// if an archive backend ever learns the format.
-pub(crate) const DISK_IMAGE_EXTS: [&str; 2] = [".iso", ".img"];
+pub(crate) const DISK_IMAGE_EXTS: &[&str] = &[".iso", ".img"];
 
 /// File names that are checksum manifests rather than installable files.
 ///
 /// Release pages commonly publish `sha256`, `SHA256SUMS` or `checksums` next to
 /// the binaries. They carry no platform in their name and no file extension,
 /// so without this they would be offered as `(unknown)` candidates.
-const CHECKSUM_NAMES: [&str; 15] = [
+const CHECKSUM_NAMES: &[&str] = &[
     "md5",
     "md5sum",
     "md5sums",
@@ -69,6 +69,7 @@ const CHECKSUM_NAMES: [&str; 15] = [
     "checksum",
     "checksums",
     "hashes",
+    "minisig"
 ];
 
 /// Checksums, signatures, patches and archives of metadata: never installed.
@@ -77,7 +78,7 @@ const CHECKSUM_NAMES: [&str; 15] = [
 ///
 /// Extensions already listed in [`INSTALLER_EXTS`] or [`TEXT_FILE_EXTS`] are
 /// not repeated here; [`is_skip`] and [`is_known_format`] check all tables.
-pub(crate) const SKIP_FMT_LIST: [&str; 7] = [
+pub(crate) const SKIP_FMT_LIST: &[&str] = &[
     ".sha256sum",
     ".sha1",
     ".sum",
@@ -418,10 +419,10 @@ mod tests {
         let mut seen = std::collections::HashSet::new();
         for ext in WINDOWS_EXE_EXTS
             .iter()
-            .chain(&INSTALLER_EXTS)
-            .chain(&TEXT_FILE_EXTS)
-            .chain(&MAYBE_EXECUTABLE_EXTS)
-            .chain(&SKIP_FMT_LIST)
+            .chain(INSTALLER_EXTS)
+            .chain(TEXT_FILE_EXTS)
+            .chain(MAYBE_EXECUTABLE_EXTS)
+            .chain(SKIP_FMT_LIST)
         {
             assert!(seen.insert(*ext), "{ext} is listed twice");
         }
