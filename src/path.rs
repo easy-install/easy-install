@@ -15,7 +15,7 @@ pub(crate) const DEEP: usize = 3;
 pub(crate) const EXEC_MASK: u32 = 0o111;
 
 /// Extensions that denote an executable on Windows.
-pub(crate) const WINDOWS_EXE_EXTS: &[&str ] = &[".exe", ".ps1", ".bat", ".cmd", ".com", ".vbs"];
+pub(crate) const WINDOWS_EXE_EXTS: &[&str] = &[".exe", ".ps1", ".bat", ".cmd", ".com", ".vbs"];
 
 /// Package formats `ei` does not install (it never runs a platform installer).
 pub(crate) const INSTALLER_EXTS: &[&str] = &[
@@ -69,7 +69,7 @@ const CHECKSUM_NAMES: &[&str] = &[
     "checksum",
     "checksums",
     "hashes",
-    "minisig"
+    "minisig",
 ];
 
 /// Checksums, signatures, patches and archives of metadata: never installed.
@@ -92,12 +92,12 @@ pub(crate) const SKIP_FMT_LIST: &[&str] = &[
 /// directly installable file (as opposed to an archive or a repository).
 pub(crate) fn is_known_format(s: &str) -> bool {
     [
-        &WINDOWS_EXE_EXTS[..],
-        &INSTALLER_EXTS[..],
-        &TEXT_FILE_EXTS[..],
-        &MAYBE_EXECUTABLE_EXTS[..],
-        &SKIP_FMT_LIST[..],
-        &DISK_IMAGE_EXTS[..],
+        WINDOWS_EXE_EXTS,
+        INSTALLER_EXTS,
+        TEXT_FILE_EXTS,
+        MAYBE_EXECUTABLE_EXTS,
+        SKIP_FMT_LIST,
+        DISK_IMAGE_EXTS,
     ]
     .iter()
     .any(|exts| exts.iter().any(|ext| s.ends_with(ext)))
