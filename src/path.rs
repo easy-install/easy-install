@@ -311,14 +311,14 @@ pub(crate) fn join_path(dir: &str, name: &str) -> String {
 
 /// Expand `~` and turn `path` into an absolute, cleaned path.
 pub(crate) fn expand_path(path: &str) -> String {
-    if path.starts_with('~') {
-        let expanded = shellexpand::tilde(path);
-        path_clean::PathClean::clean(Path::new(&*expanded))
-            .to_string_lossy()
-            .to_string()
+    let expanded = if path.starts_with('~') {
+        shellexpand::tilde(path).to_string()
     } else {
         abs_path(path).to_string_lossy().to_string()
-    }
+    };
+    path_clean::PathClean::clean(Path::new(&expanded))
+        .to_string_lossy()
+        .to_string()
 }
 
 #[cfg(test)]

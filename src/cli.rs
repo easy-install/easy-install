@@ -137,11 +137,15 @@ pub struct Args {
     )]
     identity: Option<String>,
 
-    /// Installation directory for downloaded binaries
+    /// Destination directory (default: `~/.ei`)
+    ///
+    /// `-d` is always a path. A relative local path resolves against the
+    /// current directory; a relative remote path resolves against the remote
+    /// home. Use `--alias` to name the installed file or directory.
     #[arg(
         short,
         long,
-        help = "Installation directory (local path or [user@]host:/path)"
+        help = "Installation directory (path, or [user@]host:/path; default: ~/.ei)"
     )]
     dir: Option<String>,
 

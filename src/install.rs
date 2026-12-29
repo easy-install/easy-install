@@ -248,13 +248,12 @@ fn install_dir_for(
 /// The install directory before any archive-specific subdirectory is added.
 fn base_install_dir(backend: &Backend, config: &InstallConfig) -> String {
     match config.dir.as_deref() {
-        // Paths are `/`-separated throughout the pipeline, including on
-        // Windows, so that `dirname`/`get_filename` behave uniformly.
-        Some(dir) if dir.contains('/') || dir.contains('\\') => {
-            backend.expand(dir).replace('\\', "/")
-        }
-        Some(dir) => join_path(&backend.home_dir(), dir),
-        None => backend.home_dir(),
+        // `-d` is always a path: relative paths resolve against the current
+        // directory locally and against the remote home over SSH. Nothing is
+        // silently placed under the default install directory (`--name` and
+        // `--alias` cover naming).
+        Some(dir) if !dir.is_empty() => backend.expand(dir).replace('\\', "/"),
+        _ => backend.home_dir(),
     }
 }
 
@@ -609,6 +608,51 @@ mod tests {
         let dir = base_install_dir(&backend, &config);
         assert!(!dir.contains('\\'), "{dir}");
         assert!(dir.ends_with("tmp/ei"), "{dir}");
+    }
+
+    /// `-d` is always a path, so every spelling of "the current directory" and
+    /// of a relative subdirectory resolves the same way. Regression: `.` and
+    /// a bare name such as `bin` used to be treated as names under `~/.ei`.
+    #[tokio::test]
+    async fn dir_is_always_a_path() {
+        let backend = Backend::local();
+        let dir = |value: &str| {
+            base_install_dir(
+                &backend,
+                &InstallConfig {
+                    dir: Some(value.into()),
+                    ..Default::default()
+                },
+            )
+        };
+        let absolute = |value: &str| {
+            std::path::absolute(value)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/")
+        };
+
+        let cwd = absolute(".");
+        assert_eq!(dir("."), cwd);
+        assert_eq!(dir("./"), cwd);
+        assert_eq!(dir(".\\"), cwd);
+        assert!(!cwd.contains("/.ei/"), "{cwd}");
+
+        // A bare name is a relative path, not a subdirectory of `~/.ei`.
+        assert_eq!(dir("bin"), absolute("bin"));
+        assert_eq!(dir("bin"), format!("{cwd}/bin"));
+        assert_eq!(dir(".."), absolute(".."));
+        assert_ne!(dir("bin"), join_path(&backend.home_dir(), "bin"));
+
+        // `~` expands to the home directory; a drive path is kept.
+        // `~` expands to the home directory; a drive path is kept.
+        assert!(!dir("~").ends_with("/~"), "{}", dir("~"));
+        assert!(dir("D:/tools").ends_with("D:/tools"), "{}", dir("D:/tools"));
+
+        // No `-d` (or an empty one) keeps the default install directory.
+        assert_eq!(dir(""), backend.home_dir());
+        let default = base_install_dir(&backend, &InstallConfig::default());
+        assert_eq!(default, backend.home_dir());
     }
 
     #[test]

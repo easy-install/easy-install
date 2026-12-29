@@ -78,7 +78,9 @@ in its name, so it is only selected when named explicitly with `--name` or
 ## Destination and SSH
 
 By default, files go to `~/.ei`, which is added to `PATH`. Use `-d` / `--dir`
-to choose a local directory; `--skip-path` leaves `PATH` untouched. `--shell`
+to choose a local directory; `--skip-path` leaves `PATH` untouched. `-d` is
+always a path: a relative local path resolves against the current directory
+(`-d bin` → `./bin`), and over SSH against the remote home. `--shell`
 picks the shell whose config is edited (`bash`, `zsh`, `fish`, `sh`, `dash`,
 `ksh`, `tcsh`, `csh`, `powershell`, `nu`, `elvish`); locally the current shell
 is detected when it is omitted.
