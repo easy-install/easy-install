@@ -383,7 +383,7 @@ fn rank_assets(artifacts: GhArtifacts, config: &InstallConfig) -> Result<Vec<Can
     // With an explicit `--target`, an exact match must beat an ABI fallback:
     // `rank` measures how specifically the *file name* matched, not how well it
     // matches the requested target.
-    let candidates: Vec<_> = if config.target.is_some() {
+    let mut candidates: Vec<_> = if config.target.is_some() {
         let has_exact = candidates.iter().any(|(penalized, ..)| !*penalized);
         candidates
             .into_iter()
@@ -392,6 +392,16 @@ fn rank_assets(artifacts: GhArtifacts, config: &InstallConfig) -> Result<Vec<Can
     } else {
         candidates
     };
+
+    // `GhArtifacts::assets` is a `HashSet`, so its iteration order differs
+    // between runs. Sort to make the choice reproducible: highest rank first,
+    // then an archive over a bare binary (the archive can carry companion
+    // files such as shared libraries), then the file name.
+    candidates.sort_by(|a, b| {
+        b.1.cmp(&a.1)
+            .then_with(|| is_archive_file(&b.3).cmp(&is_archive_file(&a.3)))
+            .then_with(|| a.3.cmp(&b.3))
+    });
 
     // Keep only the highest-ranked asset per tool name.
     // FIXME: variants such as `llrt-no-sdk` / `llrt-full-sdk` need user choice.
@@ -616,6 +626,44 @@ mod tests {
         assert_eq!(list[0].name, "ventoy-1.1.18-livecd.iso");
         assert_eq!(list[0].kind, Kind::Single);
         assert!(list[0].url.ends_with("ventoy-1.1.18-livecd.iso"));
+    }
+
+    /// Releases that publish both a bare binary and an archive for the same
+    /// target must select the archive consistently. Regression: the asset set
+    /// is a `HashSet`, so without a deterministic order the choice alternated
+    /// between the bare binary and the archive across runs.
+    #[test]
+    fn archive_beats_bare_binary_deterministically() {
+        let names = [
+            "tool-v0.1.0-aarch64-unknown-linux-musl",
+            "tool-v0.1.0-aarch64-unknown-linux-musl.tar.gz",
+            "tool-v0.1.0-aarch64-unknown-linux-gnu",
+            "tool-v0.1.0-aarch64-unknown-linux-gnu.tar.gz",
+        ];
+        let config = InstallConfig {
+            target: Some(Target::from_str("aarch64-unknown-linux-gnu").unwrap()),
+            ..Default::default()
+        };
+
+        for _ in 0..20 {
+            let assets: std::collections::HashSet<_> = names
+                .into_iter()
+                .map(|name| GhArtifact {
+                    name: name.to_string(),
+                    browser_download_url: format!(
+                        "https://github.com/owner/tool/releases/download/v0.1.0/{name}"
+                    ),
+                    size: 0,
+                    url: None,
+                })
+                .collect();
+            let list = from_assets(GhArtifacts { assets }, &config).unwrap();
+            assert_eq!(list.len(), 1, "{list:?}");
+            assert_eq!(
+                list[0].file, "tool-v0.1.0-aarch64-unknown-linux-gnu.tar.gz",
+                "{list:?}"
+            );
+        }
     }
 
     /// cargo-dist's own manifest names artifacts by file name

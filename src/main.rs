@@ -21,6 +21,10 @@ fn init_logging() {}
 #[tokio::main]
 async fn main() -> Result<()> {
     init_logging();
+    // A self-upgrade on Windows leaves `ei.exe.old` behind: the image it
+    // replaced was still running and could not be deleted. It is unlocked now.
+    // Runs before clap, so `--version` / `--help` clean up too.
+    easy_install::upgrade::cleanup_backup();
 
     let args = Args::parse();
     if let Err(e) = run_main(args).await {

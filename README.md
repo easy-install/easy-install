@@ -61,7 +61,9 @@ ei owner/repo --target x86_64-unknown-linux-musl
 ei owner/repo --fuzzy
 ```
 
-`--name` filters platform-compatible assets. `--regex` applies directly to
+`--name` filters platform-compatible assets. When a release offers both a
+bare binary and an archive for the same platform, the archive is preferred: it
+may carry companion files such as shared libraries. `--regex` applies directly to
 GitHub asset filenames, bypasses platform matching, and must match exactly one
 asset. Use `--alias` to rename the installed file/executable or, for a
 multi-file archive, its install directory:

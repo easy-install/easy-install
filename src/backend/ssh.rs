@@ -1,7 +1,7 @@
 //! The SSH target.
 
 use super::{CommandResult, Host};
-use crate::error::{Result, err};
+use crate::error::{Error, Result, err};
 use crate::remote::{RemoteConfig, RemotePlatform, detect_platform};
 use guess_target::Target;
 use sssh::{Client, Fs, Output, Shell, shell_quote};
@@ -84,6 +84,13 @@ impl Host for SshHost {
         self.fs.create_dir_all(dir).await.map_err(|e| {
             if crate::error::is_out_of_space(&e) {
                 return err!("{}", crate::error::disk_full_message(dir, &e));
+            }
+            // `mkdir -p` on an existing file: most often a previous
+            // single-file install at the path a multi-file archive now needs.
+            if e.kind() == std::io::ErrorKind::AlreadyExists {
+                return Error::NotADirectory {
+                    path: dir.to_string(),
+                };
             }
             err!("failed to create '{dir}' on {}: {e}", self.label())
         })

@@ -157,6 +157,32 @@ pub fn backup_path(exe: &Path) -> PathBuf {
     exe.with_file_name(name)
 }
 
+/// Remove the rollback copy next to `exe`, if any.
+///
+/// On Windows a running executable cannot be deleted: [`upgrade`] renames it
+/// to `<exe>.old` and installs the new copy, so its attempt to delete the
+/// backup afterwards fails while that process is still alive. The file is
+/// unlocked as soon as the process exits, and is removed on the next start.
+fn remove_backup(exe: &Path) {
+    let backup = backup_path(exe);
+    match std::fs::remove_file(&backup) {
+        Ok(()) => tracing::debug!("removed upgrade backup '{}'", backup.display()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => tracing::debug!(
+            "could not remove upgrade backup '{}': {e}",
+            backup.display()
+        ),
+    }
+}
+
+/// Remove the `.old` copy left next to the running executable by a previous
+/// self-upgrade. Best-effort; called on startup.
+pub fn cleanup_backup() {
+    if let Ok(exe) = running_exe() {
+        remove_backup(&exe);
+    }
+}
+
 /// Upgrade the running executable from `options.repo`.
 ///
 /// On failure — including "installer returned success but wrote nothing" — the
@@ -443,6 +469,25 @@ mod tests {
 
         assert_eq!(std::fs::read(&exe).unwrap(), b"old");
         assert!(!backup.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A backup that outlived its process (always the case on Windows) is
+    /// removed on the next start; a missing backup is not an error.
+    #[test]
+    fn stale_backup_is_removed_on_start() {
+        let dir = temp_dir();
+        let exe = installed_path(&dir, "tool");
+        let backup = backup_path(&exe);
+        std::fs::write(&exe, b"new").unwrap();
+        std::fs::write(&backup, b"old").unwrap();
+
+        remove_backup(&exe);
+
+        assert!(exe.exists());
+        assert!(!backup.exists());
+
+        remove_backup(&exe);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

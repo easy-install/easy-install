@@ -61,6 +61,24 @@ pub enum Error {
     /// Failed to join a spawned task.
     #[error(transparent)]
     Join(#[from] tokio::task::JoinError),
+
+    /// A file occupies a path where a directory is needed (for example, a
+    /// previous single-file install where a multi-file package now needs a
+    /// directory).
+    #[error(
+        "cannot install to '{path}': a file already exists there (remove it, or use --alias/--dir)"
+    )]
+    NotADirectory {
+        /// The path that is occupied by a file.
+        path: String,
+    },
+
+    /// A directory occupies a path where a file is needed.
+    #[error("cannot overwrite directory '{path}' with a file (remove it, or use --alias/--dir)")]
+    IsADirectory {
+        /// The path that is occupied by a directory.
+        path: String,
+    },
 }
 
 impl Error {
@@ -273,5 +291,22 @@ mod tests {
         assert!(msg.contains("not enough disk space"), "{msg}");
         assert!(msg.contains("/jffs/fsv"), "{msg}");
         assert!(msg.contains("--dir"), "{msg}");
+    }
+
+    #[test]
+    fn path_conflicts_name_the_path_and_hint() {
+        let occupied = Error::NotADirectory {
+            path: "/x/tool".into(),
+        };
+        let msg = occupied.to_string();
+        assert!(msg.contains("/x/tool"), "{msg}");
+        assert!(msg.contains("--alias"), "{msg}");
+
+        let dir = Error::IsADirectory {
+            path: "/x/tool".into(),
+        };
+        let msg = dir.to_string();
+        assert!(msg.contains("/x/tool"), "{msg}");
+        assert!(msg.contains("--alias"), "{msg}");
     }
 }

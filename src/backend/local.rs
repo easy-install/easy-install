@@ -1,7 +1,7 @@
 //! The local filesystem target.
 
 use super::{CommandResult, Host};
-use crate::error::{Context, Result, bail, err};
+use crate::error::{Context, Error, Result, bail, err};
 use crate::path::path_to_str;
 #[cfg(unix)]
 use std::os::unix::prelude::PermissionsExt;
@@ -24,10 +24,9 @@ fn write_to_file(path: &str, buffer: &[u8], mode: &Option<u32>) -> Result<()> {
                 .map(|meta| meta.is_dir())
                 .unwrap_or(false)
             {
-                bail!(
-                    "cannot install to '{}': a file with the same name already exists.\nRemove it first, or choose a different install directory with --dir or --alias.",
-                    path_to_str(parent)
-                );
+                return Err(Error::NotADirectory {
+                    path: path_to_str(parent),
+                });
             }
         } else {
             std::fs::create_dir_all(parent)
@@ -42,7 +41,9 @@ fn write_to_file(path: &str, buffer: &[u8], mode: &Option<u32>) -> Result<()> {
             std::fs::remove_file(path)
                 .with_context(|| format!("failed to remove existing file '{path}'"))?;
         } else {
-            bail!("target path is a directory, refusing to overwrite: {path}");
+            return Err(Error::IsADirectory {
+                path: path.to_string(),
+            });
         }
     }
 
@@ -164,9 +165,24 @@ impl Host for LocalHost {
     }
 
     async fn mkdir(&self, dir: &str) -> Result<()> {
+        // `create_dir_all` cannot turn an existing file into a directory. The
+        // usual cause is a previous single-file install at the path a
+        // multi-file archive now needs; say so instead of surfacing EEXIST.
+        if let Ok(meta) = std::fs::metadata(dir)
+            && !meta.is_dir()
+        {
+            return Err(Error::NotADirectory {
+                path: dir.to_string(),
+            });
+        }
         std::fs::create_dir_all(dir).map_err(|e| {
             if crate::error::is_out_of_space(&e) {
                 return err!("{}", crate::error::disk_full_message(dir, &e));
+            }
+            if e.kind() == std::io::ErrorKind::AlreadyExists {
+                return Error::NotADirectory {
+                    path: dir.to_string(),
+                };
             }
             err!("failed to create directory '{dir}': {e}")
         })
@@ -277,5 +293,32 @@ mod tests {
         assert_eq!(host.file_size(dir.to_str().unwrap()).await, None);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A previous single-file install leaves a file where a multi-file archive
+    /// needs a directory. The error must name the conflict instead of
+    /// surfacing a bare EEXIST.
+    #[tokio::test]
+    async fn mkdir_reports_a_file_in_the_way() {
+        let root = std::env::temp_dir().join(format!("ei-mkdir-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let host = LocalHost;
+
+        let fresh = root.join("fresh/dir");
+        host.mkdir(fresh.to_str().unwrap()).await.unwrap();
+        assert!(fresh.is_dir());
+
+        let occupied = root.join("tool");
+        std::fs::write(&occupied, b"binary").unwrap();
+        let error = host
+            .mkdir(occupied.to_str().unwrap())
+            .await
+            .expect_err("an existing file must be reported");
+        let message = error.to_string();
+        assert!(message.contains("a file already exists there"), "{message}");
+        assert!(message.contains("tool"), "{message}");
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
