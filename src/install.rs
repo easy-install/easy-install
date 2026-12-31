@@ -210,13 +210,10 @@ async fn install_bytes(
         return Ok(Report::new());
     }
 
-    // A single file inside an archive is the tool itself, but archive entries
-    // carry the platform (`nova-windows-amd64.exe`). Install it under the
-    // inferred tool name when the entry names the tool; `--alias` still wins
-    // because `write_tree` renames after this.
-    if config.alias.is_none() {
-        tree::rename_to_tool(&mut tree.files, &artifact.name);
-    }
+    // Archive entries carry the platform (`nova-windows-amd64.exe`). Drop it
+    // from the executable's name when it is the only one in the tree. A
+    // `--alias` is applied later in `write_tree`, so it still wins.
+    tree::simplify_tool_name(&mut tree.files, &artifact.name);
 
     let dir = install_dir_for(backend, config, &tree, multiple);
     write_tree(backend, tree.files, dir, &artifact.url, config).await
@@ -265,6 +262,8 @@ async fn write_tree(
     source: &str,
     config: &InstallConfig,
 ) -> Result<Report> {
+    // Naming precedence: `--alias` is the user's final word, so it runs after
+    // the automatic simplification and always wins.
     if let Some(alias) = &config.alias {
         tree::rename_alias(&mut files, alias);
     }

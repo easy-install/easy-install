@@ -7,7 +7,8 @@
 
 use crate::error::{Result, bail};
 use crate::path::{
-    dirname, executable, get_filename, is_executable, maybe_executable, name_no_ext,
+    dirname, executable, get_filename, is_executable, is_license_file, is_skip, maybe_executable,
+    name_no_ext,
 };
 use easy_archive::{Fmt, clean};
 use guess_target::guess_target;
@@ -16,6 +17,15 @@ use tracing::trace;
 
 /// How many link hops are followed before a link is given up as a cycle.
 const MAX_LINK_HOPS: usize = 8;
+
+/// Lowest [`guess_target`] rank that proves a file name carries a platform
+/// suffix.
+///
+/// Ranks are 20–30 for a target triple, 5–15 for an OS + architecture pair
+/// (7 and up when anchored to the end of the name) and 1–2 for a single word.
+/// A suffix is only stripped from an executable when at least OS and
+/// architecture were recognised, so `tool-x86_64` (rank 1) keeps its name.
+const MIN_PLATFORM_RANK: u32 = 7;
 
 /// One file inside a [`FileTree`].
 #[derive(Debug, Clone)]
@@ -199,50 +209,96 @@ fn get_common_prefix_len(list: &[&str]) -> usize {
 /// Rename the installed file (or the single executable of a multi-file tree)
 /// to `alias`, keeping its directory and extension.
 pub(crate) fn rename_alias(files: &mut [TreeFile], alias: &str) {
-    let target = if files.len() == 1 {
-        Some(&mut files[0])
+    // A lone file is renamed whatever it is (a `.deb`, a script, …); in a
+    // bundle only the single executable is picked, since renaming a library
+    // or a licence would be arbitrary.
+    let index = if files.len() == 1 {
+        Some(0)
     } else {
-        let mut executables = files
-            .iter_mut()
-            .filter(|file| executable(&get_filename(&file.origin_path), &file.mode));
-        let first = executables.next();
-        if first.is_some() && executables.next().is_none() {
-            first
-        } else {
-            None
-        }
+        single_executable(files)
+    };
+    if let Some(index) = index {
+        rename_stem(files, index, alias);
+    }
+}
+
+/// Simplify the executable's name to the tool name.
+///
+/// A release asset is usually called `<tool>-<platform>`
+/// (`lumen-cli-x86_64-pc-windows-msvc.exe`, `nova-windows-amd64.exe`). The
+/// platform suffix is redundant once the file sits in the install directory,
+/// so the executable is renamed to `tool` plus its original extension.
+///
+/// Only when the tree holds **exactly one** executable and `guess_target`
+/// recognises a platform suffix with a confident rank; companion files
+/// (`denort.dll`, `vcruntime140.dll`) and ambiguous names are left alone.
+pub(crate) fn simplify_tool_name(files: &mut [TreeFile], tool: &str) {
+    if tool.is_empty() {
+        return;
+    }
+    let Some(index) = single_executable(files) else {
+        return;
     };
 
-    let Some(file) = target else { return };
+    let stem = name_no_ext(&get_filename(&files[index].path));
+    let confident = guess_target(&stem)
+        .iter()
+        .any(|guess| guess.rank >= MIN_PLATFORM_RANK && guess.name.eq_ignore_ascii_case(tool));
+    if confident {
+        rename_stem(files, index, tool);
+    }
+}
 
-    let (dir, filename) = split_dir(&file.path);
-    let bin = name_no_ext(filename);
-    let renamed = filename.replace(&bin, alias);
-    file.path = match dir {
+/// Rename `files[index]` to `stem` + its original extension, keeping its
+/// directory.
+///
+/// Returns `false` when the result would be the same path or clobber another
+/// entry of the tree.
+fn rename_stem(files: &mut [TreeFile], index: usize, stem: &str) -> bool {
+    let name = get_filename(&files[index].path);
+    let old_stem = name_no_ext(&name);
+    let ext = &name[old_stem.len()..];
+
+    let (dir, _) = split_dir(&files[index].path);
+    let renamed = format!("{stem}{ext}");
+    let path = match dir {
         "" => clean(&renamed),
         dir => clean(&format!("{dir}{renamed}")),
     };
+
+    let taken = files
+        .iter()
+        .enumerate()
+        .any(|(i, file)| i != index && file.path == path);
+    if path == files[index].path || taken {
+        return false;
+    }
+    files[index].path = path;
+    true
 }
 
-/// Rename the single file of a tree to `tool`, keeping its extension.
+/// The only executable entry of the tree, or `None` when there is none or
+/// more than one.
 ///
-/// Only applies when the archive entry carries the tool name followed by a
-/// platform suffix (`nova-windows-amd64.exe` → `nova.exe`). An entry that does
-/// not start with the tool name is left alone: renaming `denort.dll` to
-/// `libdenort` would lose information rather than gain it.
-pub(crate) fn rename_to_tool(files: &mut [TreeFile], tool: &str) {
-    if tool.is_empty() || files.len() != 1 {
-        return;
+/// An entry counts as executable when it is one by name or mode, or when it
+/// has no extension at all (an archive made on Windows may carry no modes,
+/// leaving the platform binary indistinguishable from its companions).
+fn single_executable(files: &[TreeFile]) -> Option<usize> {
+    let mut found = None;
+    for (index, file) in files.iter().enumerate() {
+        let name = get_filename(&file.origin_path);
+        if is_license_file(&name) || is_skip(&name) {
+            continue;
+        }
+        if !executable(&name, &file.mode) && name.contains('.') {
+            continue;
+        }
+        if found.is_some() {
+            return None;
+        }
+        found = Some(index);
     }
-    let name = get_filename(&files[0].path);
-    let starts_with_tool = name
-        .get(..tool.len())
-        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(tool));
-    let boundary = matches!(name.as_bytes().get(tool.len()), Some(b'-' | b'_' | b'.'));
-
-    if starts_with_tool && boundary {
-        rename_alias(files, tool);
-    }
+    found
 }
 
 /// Split `path` into a directory part (with trailing `/`) and a file name.
@@ -414,31 +470,109 @@ mod tests {
         rename_alias(&mut files, "renamed");
         assert_eq!(files[1].path, "renamed");
         assert_eq!(files[0].path, "readme.txt");
+
+        // A bundle whose only executable is a Windows `.exe` (and whose archive
+        // may carry no Unix modes): `--alias` finds it with the same rule
+        // `simplify_tool_name` uses and keeps the directory and extension.
+        let mut files = vec![
+            file("openssl/bin/libcrypto-3-x64.dll", None),
+            file("LICENSE", None),
+            file("lumen-cli-x86_64-pc-windows-msvc.exe", None),
+        ];
+        rename_alias(&mut files, "lucli");
+        assert_eq!(files[2].path, "lucli.exe");
+        assert_eq!(files[0].path, "openssl/bin/libcrypto-3-x64.dll");
+        assert_eq!(files[1].path, "LICENSE");
     }
 
     /// An archive entry that names the tool plus a platform becomes the tool
     /// name; an unrelated entry keeps its own name.
     #[test]
-    fn single_archive_entry_is_named_after_the_tool() {
+    fn single_executable_is_named_after_the_tool() {
         let mut files = vec![file("nova-windows-amd64.exe", Some(0o755))];
-        rename_to_tool(&mut files, "nova");
+        simplify_tool_name(&mut files, "nova");
         assert_eq!(files[0].path, "nova.exe");
 
         // Already the tool name: untouched.
         let mut files = vec![file("deno.exe", Some(0o755))];
-        rename_to_tool(&mut files, "deno");
+        simplify_tool_name(&mut files, "deno");
         assert_eq!(files[0].path, "deno.exe");
 
-        // Does not start with the tool name: keep it (`denort.dll` must not
-        // become `libdenort`).
+        // Does not identify as the tool: keep it (`denort.dll` must not become
+        // `libdenort`).
         let mut files = vec![file("denort.dll", Some(0o755))];
-        rename_to_tool(&mut files, "libdenort");
+        simplify_tool_name(&mut files, "libdenort");
         assert_eq!(files[0].path, "denort.dll");
 
-        // More than one entry: the tree keeps its own names.
-        let mut files = vec![file("tool-x86_64", None), file("tool.pc", None)];
-        rename_to_tool(&mut files, "tool");
+        // The directory and extension are kept.
+        let mut files = vec![file("bin/tool-x86_64-unknown-linux-gnu", Some(0o755))];
+        simplify_tool_name(&mut files, "tool");
+        assert_eq!(files[0].path, "bin/tool");
+    }
+
+    /// A bundle ships the tool next to its shared libraries and licences: the
+    /// only executable still loses its platform suffix, the companions keep
+    /// their names.
+    #[test]
+    fn multi_file_bundle_simplifies_the_only_executable() {
+        let mut files = vec![
+            file("lumen-cli-x86_64-pc-windows-msvc.exe", None),
+            file("vcruntime140.dll", None),
+            file("openssl/bin/libcrypto-3-x64.dll", None),
+            file("openssl/licenses/LICENSE.txt", None),
+        ];
+        simplify_tool_name(&mut files, "lumen-cli");
+        assert_eq!(files[0].path, "lumen-cli.exe");
+        assert_eq!(files[1].path, "vcruntime140.dll");
+        assert_eq!(files[2].path, "openssl/bin/libcrypto-3-x64.dll");
+        assert_eq!(files[3].path, "openssl/licenses/LICENSE.txt");
+
+        // Two executables: ambiguous, nothing is renamed.
+        let mut files = vec![
+            file("tool-x86_64-pc-windows-msvc.exe", None),
+            file("tool-helper.exe", None),
+        ];
+        simplify_tool_name(&mut files, "tool");
+        assert_eq!(files[0].path, "tool-x86_64-pc-windows-msvc.exe");
+        assert_eq!(files[1].path, "tool-helper.exe");
+
+        // A licence without extension is not an executable candidate.
+        let mut files = vec![
+            file("tool-x86_64-pc-windows-msvc.exe", None),
+            file("LICENSE", None),
+        ];
+        simplify_tool_name(&mut files, "tool");
+        assert_eq!(files[0].path, "tool.exe");
+    }
+
+    /// A low-confidence guess (architecture only) is not enough to strip the
+    /// suffix; the name may be a coincidence rather than a platform label.
+    #[test]
+    fn weak_guess_keeps_the_name() {
+        // `x86_64` alone is rank 1, below the threshold.
+        let mut files = vec![file("tool-x86_64", Some(0o755))];
+        simplify_tool_name(&mut files, "tool");
         assert_eq!(files[0].path, "tool-x86_64");
+
+        // Full triple (rank 30) is confident.
+        let mut files = vec![file("tool-x86_64-pc-windows-msvc.exe", None)];
+        simplify_tool_name(&mut files, "tool");
+        assert_eq!(files[0].path, "tool.exe");
+    }
+
+    /// Naming precedence: the automatic platform strip runs first and
+    /// `--alias` overrides it afterwards.
+    #[test]
+    fn alias_overrides_the_automatic_name() {
+        let mut files = vec![
+            file("lumen-cli-x86_64-pc-windows-msvc.exe", None),
+            file("vcruntime140.dll", None),
+        ];
+        simplify_tool_name(&mut files, "lumen-cli");
+        assert_eq!(files[0].path, "lumen-cli.exe");
+        rename_alias(&mut files, "lucli");
+        assert_eq!(files[0].path, "lucli.exe");
+        assert_eq!(files[1].path, "vcruntime140.dll");
     }
 
     #[test]
