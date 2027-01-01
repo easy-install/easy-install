@@ -7,11 +7,25 @@
         "x86_64-pc-windows-msvc"
       ]
     },
-    "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n9.0-latest-linux64-gpl-9.0.tar.xz": {
+    "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-winarm64-gpl.zip": {
+      "name": "ffmpeg",
+      "target_triples": [
+        "aarch64-pc-windows-msvc",
+        "aarch64-pc-windows-gnullvm"
+      ]
+    },
+    "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n9.1-latest-linux64-gpl-9.1.tar.xz": {
       "name": "ffmpeg",
       "target_triples": [
         "x86_64-unknown-linux-gnu",
         "x86_64-unknown-linux-musl"
+      ]
+    },
+    "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n9.1-latest-linuxarm64-gpl-9.1.tar.xz": {
+      "name": "ffmpeg",
+      "target_triples": [
+        "aarch64-unknown-linux-gnu",
+        "aarch64-unknown-linux-musl"
       ]
     }
   }
