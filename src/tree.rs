@@ -280,25 +280,40 @@ fn rename_stem(files: &mut [TreeFile], index: usize, stem: &str) -> bool {
 /// The only executable entry of the tree, or `None` when there is none or
 /// more than one.
 ///
-/// An entry counts as executable when it is one by name or mode, or when it
-/// has no extension at all (an archive made on Windows may carry no modes,
-/// leaving the platform binary indistinguishable from its companions).
+/// An entry counts as executable when its name or its recorded mode says so;
+/// otherwise a lone extensionless file is taken as the binary, which covers
+/// archives that carry no modes at all.
 fn single_executable(files: &[TreeFile]) -> Option<usize> {
-    let mut found = None;
-    for (index, file) in files.iter().enumerate() {
-        let name = get_filename(&file.origin_path);
-        if is_license_file(&name) || is_skip(&name) {
-            continue;
+    let named: Vec<usize> = candidates(files, |file, name| executable(name, &file.mode)).collect();
+    match named.as_slice() {
+        [index] => Some(*index),
+        [] => {
+            let plain: Vec<usize> = candidates(files, |_, name| !name.contains('.')).collect();
+            match plain.as_slice() {
+                [index] => Some(*index),
+                _ => None,
+            }
         }
-        if !executable(&name, &file.mode) && name.contains('.') {
-            continue;
-        }
-        if found.is_some() {
+        _ => None,
+    }
+}
+
+/// Indices of the tree entries that may be the executable, excluding licences,
+/// skipped files and symbolic links.
+fn candidates<'a>(
+    files: &'a [TreeFile],
+    keep: impl Fn(&TreeFile, &str) -> bool + 'a,
+) -> impl Iterator<Item = usize> + 'a {
+    files.iter().enumerate().filter_map(move |(index, file)| {
+        if file.link_target.is_some() {
             return None;
         }
-        found = Some(index);
-    }
-    found
+        let name = get_filename(&file.origin_path);
+        if is_license_file(&name) || is_skip(&name) {
+            return None;
+        }
+        keep(file, &name).then_some(index)
+    })
 }
 
 /// Split `path` into a directory part (with trailing `/`) and a file name.
@@ -319,15 +334,8 @@ pub(crate) fn guess_executable(files: &mut [TreeFile]) {
         return;
     }
 
-    let without_ext: Vec<usize> = files
-        .iter()
-        .enumerate()
-        .filter(|(_, file)| !get_filename(&file.origin_path).contains('.'))
-        .map(|(index, _)| index)
-        .collect();
-
-    if let [index] = without_ext.as_slice() {
-        files[*index].mode = Some(0o755);
+    if let Some(index) = single_executable(files) {
+        files[index].mode = Some(0o755);
         return;
     }
 
@@ -573,6 +581,21 @@ mod tests {
         rename_alias(&mut files, "lucli");
         assert_eq!(files[0].path, "lucli.exe");
         assert_eq!(files[1].path, "vcruntime140.dll");
+    }
+
+    /// `ladybird-js` ships a `COMMIT` file next to `bin/js`: the bundle still
+    /// has exactly one executable, so `--alias` renames it (regression: the
+    /// metadata file made the tree look ambiguous and `bin/js` kept its name).
+    #[test]
+    fn metadata_next_to_the_binary_does_not_hide_it() {
+        let mut files = vec![
+            file("COMMIT", Some(0o644)),
+            file("bin/js", Some(0o755)),
+            file("lib/libicudata.so.78.3", Some(0o644)),
+        ];
+        rename_alias(&mut files, "ladybird");
+        assert_eq!(files[0].path, "COMMIT");
+        assert_eq!(files[1].path, "bin/ladybird");
     }
 
     #[test]
