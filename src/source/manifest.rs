@@ -59,7 +59,7 @@ pub(crate) fn resolve(
     url: &str,
     config: &InstallConfig,
 ) -> Result<Vec<Artifact>> {
-    let selected = select::from_manifest(url, manifest, config);
+    let selected = select::from_manifest(url, manifest, config)?;
     if selected.is_empty() && !config.quiet {
         println!("install_from_manifest {url} failed");
     }

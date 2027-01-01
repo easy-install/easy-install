@@ -59,7 +59,16 @@ ei mpv-player/mpv --regex 'x86_64-pc-windows-msvc\.zip'
 # Override platform detection, or allow arch/OS matching without ABI
 ei owner/repo --target x86_64-unknown-linux-musl
 ei owner/repo --fuzzy
+
+# Pick individual platform components instead of the whole triple
+ei owner/repo --abi musl
+ei owner/repo --os linux --arch aarch64 --abi gnu
 ```
+
+`--os`, `--arch`, `--vendor` and `--abi` are optional (empty means no extra
+restriction): an unset component keeps the detected platform's value, and
+`--target` outweighs them all. An explicit `--abi` is strict and never falls
+back to a compatible ABI.
 
 `--name` filters platform-compatible assets. When a release offers both a
 bare binary and an archive for the same platform, the archive is preferred: it
@@ -119,6 +128,7 @@ files that will be overwritten are deducted from the required space.
 | `--name NAME` | Filter assets by name; comma-separated |
 | `--regex PATTERN` | Select one GitHub asset by filename |
 | `--target TARGET` | Override the target triple |
+| `--os OS`, `--arch ARCH`, `--vendor VENDOR`, `--abi ABI` | Narrow the target by component instead of a full triple (lower priority than `--target`) |
 | `--fuzzy` | Match architecture and OS when ABI differs |
 | `--alias NAME` | Rename a file/executable or multi-file install directory |
 | `--skip-path` | Skip adding the install directory to PATH |

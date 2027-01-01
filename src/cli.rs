@@ -10,7 +10,7 @@ use crate::path::expand_path;
 use crate::remote;
 use clap::{ArgAction, CommandFactory, Parser, Subcommand};
 use github_proxy::Proxy;
-use guess_target::Target;
+use guess_target::{Abi, Arch, Os, Target, Vendor};
 use which_shell::Shell;
 
 #[derive(Debug, Clone, Subcommand)]
@@ -28,6 +28,7 @@ pub(crate) enum ConfigSubcommand {
     /// View or set target platform
     Target {
         /// Target platform to set (omit to view current value)
+        #[arg(value_name = "TARGET", hide_possible_values = true)]
         value: Option<Target>,
     },
     /// View or set network timeout in seconds
@@ -203,9 +204,57 @@ pub struct Args {
     #[arg(
         long,
         global = true,
+        hide_possible_values = true,
         help = "Target platform (auto-detected locally if not specified; required for SSH installs)"
     )]
     target: Option<Target>,
+
+    /// Target operating system, e.g. linux, windows, darwin
+    ///
+    /// Refines the detected platform when `--target` is not given. Combine
+    /// with `--arch`, `--vendor` and `--abi` to select a build without
+    /// spelling out the whole triple. `--target` takes precedence.
+    #[arg(
+        long,
+        global = true,
+        value_enum,
+        value_name = "OS",
+        help = "Filter by target OS (e.g. linux, windows, darwin; lower priority than --target)"
+    )]
+    os: Option<Os>,
+
+    /// Target architecture, e.g. x86_64, aarch64
+    #[arg(
+        long,
+        global = true,
+        value_enum,
+        value_name = "ARCH",
+        help = "Filter by target architecture (e.g. x86_64, aarch64; lower priority than --target)"
+    )]
+    arch: Option<Arch>,
+
+    /// Target vendor, e.g. unknown, pc, apple
+    #[arg(
+        long,
+        global = true,
+        value_enum,
+        value_name = "VENDOR",
+        help = "Filter by target vendor (e.g. unknown, pc, apple; lower priority than --target)"
+    )]
+    vendor: Option<Vendor>,
+
+    /// Target ABI, e.g. gnu, musl, msvc
+    ///
+    /// Convenient alternative to a full `--target` triple: `--abi musl`
+    /// selects the musl build of the current platform.
+    #[arg(
+        long,
+        global = true,
+        value_enum,
+        value_name = "ABI",
+        help = "Filter by target ABI (e.g. gnu, musl, msvc; lower priority than --target)"
+    )]
+    abi: Option<Abi>,
 
     /// Number of retry attempts for failed downloads
     #[arg(
@@ -307,6 +356,10 @@ impl Default for Args {
             name: vec![],
             alias: None,
             target: None,
+            os: None,
+            arch: None,
+            vendor: None,
+            abi: None,
             retry: 3,
             proxy: None,
             timeout: None,
@@ -334,7 +387,15 @@ impl From<Args> for InstallConfig {
             Some(value.dest.clone())
         };
 
+        // `--target` spells out the whole triple, so it wins over the
+        // component filters; those only refine the detected platform.
+        let explicit_target = value.target.is_some();
         let target = value.target.or(persistent.target);
+        let (os, arch, vendor, abi) = if explicit_target {
+            (None, None, None, None)
+        } else {
+            (value.os, value.arch, value.vendor, value.abi)
+        };
         let strip = value.strip.or(persistent.strip).unwrap_or(false);
         let upx = value.upx.or(persistent.upx).unwrap_or(false);
 
@@ -359,6 +420,10 @@ impl From<Args> for InstallConfig {
             name: value.name.clone(),
             alias: value.alias.clone(),
             target,
+            os,
+            arch,
+            vendor,
+            abi,
             retry: value.retry,
             proxy,
             timeout,
@@ -661,5 +726,74 @@ mod tests {
             Some(Shell::PowerShell)
         );
         assert!(Args::try_parse_from(["ei", "ahaoboy/fsv", "--shell", "nonsense"]).is_err());
+    }
+
+    /// `--os` / `--arch` / `--vendor` / `--abi` can be combined freely and are
+    /// all optional.
+    #[test]
+    fn platform_components_parse() {
+        let config = resolve(&["ei", "ahaoboy/fsv"]);
+        assert!(config.os.is_none());
+        assert!(config.arch.is_none());
+        assert!(config.vendor.is_none());
+        assert!(config.abi.is_none());
+
+        let config = resolve(&["ei", "ahaoboy/fsv", "--abi", "musl"]);
+        assert_eq!(config.abi, Some(Abi::Musl));
+
+        let config = resolve(&[
+            "ei",
+            "ahaoboy/fsv",
+            "--os",
+            "linux",
+            "--arch",
+            "aarch64",
+            "--vendor",
+            "unknown",
+            "--abi",
+            "gnu",
+        ]);
+        assert_eq!(config.os, Some(Os::Linux));
+        assert_eq!(config.arch, Some(Arch::Aarch64));
+        assert_eq!(config.vendor, Some(Vendor::Unknown));
+        assert_eq!(config.abi, Some(Abi::Gnu));
+    }
+
+    /// `--target` is the whole triple and wins over the component filters.
+    #[test]
+    fn target_wins_over_components() {
+        let config = resolve(&[
+            "ei",
+            "ahaoboy/fsv",
+            "--target",
+            "x86_64-unknown-linux-gnu",
+            "--abi",
+            "musl",
+        ]);
+        assert_eq!(config.target, Some(Target::X86_64UnknownLinuxGnu));
+        assert_eq!(config.abi, None);
+        assert_eq!(
+            config.targets(),
+            vec![Target::X86_64UnknownLinuxGnu],
+            "the explicit target must not be refined by --abi"
+        );
+    }
+
+    /// Invalid component values list the accepted names and suggest a close one.
+    #[test]
+    fn invalid_component_value_suggests_alternatives() {
+        for (args, suggestion) in [
+            (["ei", "ahaoboy/fsv", "--abi", "gnu2"], "'gnu'"),
+            (["ei", "ahaoboy/fsv", "--os", "linu"], "'linux'"),
+            (["ei", "ahaoboy/fsv", "--arch", "x86"], "'x86_64'"),
+            (["ei", "ahaoboy/fsv", "--proxy", "xget2"], "'xget'"),
+        ] {
+            let err = Args::try_parse_from(args).unwrap_err().to_string();
+            assert!(err.contains("possible values"), "{err}");
+            assert!(
+                err.contains(&format!("similar value exists: {suggestion}")),
+                "{err}"
+            );
+        }
     }
 }

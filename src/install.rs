@@ -624,8 +624,12 @@ mod tests {
                 },
             )
         };
+        // `std::path::absolute` keeps a trailing `.` on Unix, so clean the same
+        // way `expand_path` does on the production path.
         let absolute = |value: &str| {
+            use path_clean::PathClean;
             std::path::absolute(value)
+                .map(|p| p.clean())
                 .unwrap()
                 .to_string_lossy()
                 .replace('\\', "/")
@@ -634,6 +638,8 @@ mod tests {
         let cwd = absolute(".");
         assert_eq!(dir("."), cwd);
         assert_eq!(dir("./"), cwd);
+        // `\` is only a separator on Windows; on Unix it is part of the name.
+        #[cfg(windows)]
         assert_eq!(dir(".\\"), cwd);
         assert!(!cwd.contains("/.ei/"), "{cwd}");
 
@@ -643,7 +649,6 @@ mod tests {
         assert_eq!(dir(".."), absolute(".."));
         assert_ne!(dir("bin"), join_path(&backend.home_dir(), "bin"));
 
-        // `~` expands to the home directory; a drive path is kept.
         // `~` expands to the home directory; a drive path is kept.
         assert!(!dir("~").ends_with("/~"), "{}", dir("~"));
         assert!(dir("D:/tools").ends_with("D:/tools"), "{}", dir("D:/tools"));

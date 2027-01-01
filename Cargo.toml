@@ -47,7 +47,7 @@ regex = { version = "1", default-features = false, features = ["std"] }
 tracing-subscriber = { version = "0.3", optional = true }
 path-clean = "1"
 thiserror = "2"
-github-proxy = { version = "0.1", git = "https://github.com/ahaoboy/github-proxy", features = [
+github-proxy = { version = "0.1", git = "https://github.com/ahaoboy/github-proxy", default-features = false, features = [
   "serde",
   "fetch",
   "token",
@@ -77,7 +77,14 @@ tar-zstd = ["tar", "easy-archive/tar-zstd"]
 gz = ["easy-archive/gz"]
 zip = ["easy-archive/zip"]
 logging = ["crud-path/logging", "dep:tracing-subscriber"]
-cli = ["dep:clap", "dep:clap_complete", "dep:const-str", "dep:git-version"]
+cli = [
+  "dep:clap",
+  "dep:clap_complete",
+  "dep:const-str",
+  "dep:git-version",
+  "guess-target/clap",
+  "github-proxy/clap",
+]
 
 [profile.release]
 debug = false

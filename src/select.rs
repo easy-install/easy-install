@@ -58,8 +58,8 @@ pub(crate) fn from_manifest(
     url: &str,
     manifest: &DistManifest,
     config: &InstallConfig,
-) -> Vec<Artifact> {
-    let targets = config.targets();
+) -> Result<Vec<Artifact>> {
+    let targets = requested_targets(config)?;
     let mut exact = Vec::new();
     let mut compatible = Vec::new();
 
@@ -73,19 +73,34 @@ pub(crate) fn from_manifest(
             .any(|triple| targets.iter().any(|target| target.to_str() == triple))
         {
             exact.push(manifest_candidate(url, key, artifact));
-        } else if artifact.target_triples.iter().any(|triple| {
-            Target::from_str(triple)
-                .is_ok_and(|asset| targets.iter().any(|t| compatible_abi(&asset, t)))
-        }) {
+        } else if config.abi.is_none()
+            && artifact.target_triples.iter().any(|triple| {
+                Target::from_str(triple)
+                    .is_ok_and(|asset| targets.iter().any(|t| compatible_abi(&asset, t)))
+            })
+        {
             compatible.push(manifest_candidate(url, key, artifact));
         }
     }
 
     let selected = if exact.is_empty() { compatible } else { exact };
-    filter_alias(selected, config)
+    Ok(filter_alias(selected, config)
         .into_iter()
         .map(|(name, file, url)| Artifact::new(name, url, Kind::Auto).with_file(file))
-        .collect()
+        .collect())
+}
+
+/// Requested targets, failing when the component filters match no known
+/// triple.
+fn requested_targets(config: &InstallConfig) -> Result<Vec<Target>> {
+    let targets = config.targets();
+    if targets.is_empty() {
+        bail!(
+            "no known target matches {}; check the --os/--arch/--vendor/--abi combination",
+            config.describe_platform_filter()
+        );
+    }
+    Ok(targets)
 }
 
 /// Print the "no asset found" message, listing available assets when known.
@@ -217,7 +232,7 @@ fn asset_filename(asset: &GhArtifact) -> String {
 
 /// Whether two ABIs are close enough to serve as a fallback when the exact ABI
 /// is unavailable (msvc↔gnu on Windows, musl↔gnu on Linux).
-fn is_compatible_abi(a: Option<Abi>, b: Option<Abi>) -> bool {
+pub(crate) fn is_compatible_abi(a: Option<Abi>, b: Option<Abi>) -> bool {
     matches!(
         (a, b),
         (Some(Abi::Msvc), Some(Abi::Gnu))
@@ -238,7 +253,7 @@ fn compatible_abi(asset: &Target, target: &Target) -> bool {
 /// Rank release assets against the requested targets, keeping the best
 /// candidate per tool name.
 fn rank_assets(artifacts: GhArtifacts, config: &InstallConfig) -> Result<Vec<Candidate>> {
-    let targets = config.targets();
+    let targets = requested_targets(config)?;
 
     // `--regex` matches the original file name and must select exactly one
     // asset; it bypasses `guess_target` entirely.
@@ -316,15 +331,18 @@ fn rank_assets(artifacts: GhArtifacts, config: &InstallConfig) -> Result<Vec<Can
             }
         }
 
-        // Exact target → compatible ABI → fuzzy arch+os.
+        // Exact target → compatible ABI → fuzzy arch+os. An explicit `--abi`
+        // is strict: a different ABI is not a fallback for it.
         let mut penalized = false;
         let matched = if let Some(guess) = guesses.iter().find(|g| targets.contains(&g.target)) {
             Some(guess)
-        } else if let Some(guess) = guesses.iter().find(|g| {
-            targets
-                .iter()
-                .any(|target| compatible_abi(&g.target, target))
-        }) {
+        } else if config.abi.is_none()
+            && let Some(guess) = guesses.iter().find(|g| {
+                targets
+                    .iter()
+                    .any(|target| compatible_abi(&g.target, target))
+            })
+        {
             penalized = true;
             Some(guess)
         } else if config.fuzzy {
@@ -628,6 +646,88 @@ mod tests {
         assert!(list[0].url.ends_with("ventoy-1.1.18-livecd.iso"));
     }
 
+    /// `--abi` alone picks the ABI of the current platform, and an explicit
+    /// ABI is strict: it never falls back to a compatible one.
+    #[test]
+    fn abi_filter_selects_the_requested_build() {
+        let names = [
+            "tool-x86_64-unknown-linux-gnu.tar.gz",
+            "tool-x86_64-unknown-linux-musl.tar.gz",
+            "tool-aarch64-unknown-linux-gnu.tar.gz",
+            "tool-aarch64-unknown-linux-musl.tar.gz",
+        ];
+        let assets = || -> std::collections::HashSet<_> {
+            names
+                .into_iter()
+                .map(|name| GhArtifact {
+                    name: name.to_string(),
+                    browser_download_url: format!(
+                        "https://github.com/owner/tool/releases/download/v0.1.0/{name}"
+                    ),
+                    size: 0,
+                    url: None,
+                })
+                .collect()
+        };
+        let base = Target::from_str("x86_64-unknown-linux-gnu").unwrap();
+
+        let config = InstallConfig {
+            target: Some(base),
+            abi: Some(Abi::Musl),
+            ..Default::default()
+        };
+        let list = from_assets(GhArtifacts { assets: assets() }, &config).unwrap();
+        assert_eq!(list.len(), 1, "{list:?}");
+        assert_eq!(list[0].file, "tool-x86_64-unknown-linux-musl.tar.gz");
+
+        // Only a gnu build is published: asking for musl must not silently
+        // install the compatible gnu build.
+        let gnu_only: std::collections::HashSet<_> = ["tool-x86_64-unknown-linux-gnu.tar.gz"]
+            .into_iter()
+            .map(|name| GhArtifact {
+                name: name.to_string(),
+                browser_download_url: format!(
+                    "https://github.com/owner/tool/releases/download/v0.1.0/{name}"
+                ),
+                size: 0,
+                url: None,
+            })
+            .collect();
+        let list = from_assets(GhArtifacts { assets: gnu_only }, &config).unwrap();
+        assert!(list.is_empty(), "{list:?}");
+    }
+
+    /// `--os` / `--arch` / `--abi` can replace the whole triple.
+    #[test]
+    fn platform_component_filters_compose() {
+        let names = [
+            "tool-x86_64-unknown-linux-gnu.tar.gz",
+            "tool-aarch64-unknown-linux-musl.tar.gz",
+            "tool-x86_64-pc-windows-msvc.zip",
+        ];
+        let assets: std::collections::HashSet<_> = names
+            .into_iter()
+            .map(|name| GhArtifact {
+                name: name.to_string(),
+                browser_download_url: format!(
+                    "https://github.com/owner/tool/releases/download/v0.1.0/{name}"
+                ),
+                size: 0,
+                url: None,
+            })
+            .collect();
+        let config = InstallConfig {
+            target: Some(Target::from_str("x86_64-pc-windows-gnu").unwrap()),
+            os: Some(Os::Linux),
+            arch: Some(Arch::Aarch64),
+            abi: Some(Abi::Musl),
+            ..Default::default()
+        };
+        let list = from_assets(GhArtifacts { assets }, &config).unwrap();
+        assert_eq!(list.len(), 1, "{list:?}");
+        assert_eq!(list[0].file, "tool-aarch64-unknown-linux-musl.tar.gz");
+    }
+
     /// Releases that publish both a bare binary and an archive for the same
     /// target must select the archive consistently. Regression: the asset set
     /// is a `HashSet`, so without a deterministic order the choice alternated
@@ -705,7 +805,7 @@ mod tests {
             target: Some(Target::from_str("x86_64-pc-windows-msvc").unwrap()),
             ..Default::default()
         };
-        let urls = from_manifest("dist-manifest.json", &manifest, &config);
+        let urls = from_manifest("dist-manifest.json", &manifest, &config).unwrap();
         assert_eq!(urls.len(), 1, "{urls:?}");
         assert_eq!(urls[0].name, "cargo-dist");
         assert!(
@@ -787,7 +887,7 @@ mod tests {
                 target: Some(Target::from_str(triple).unwrap()),
                 ..Default::default()
             };
-            let urls = from_manifest("manifest.json", &manifest, &config);
+            let urls = from_manifest("manifest.json", &manifest, &config).unwrap();
             assert_eq!(
                 urls.len(),
                 1,
@@ -818,7 +918,7 @@ mod tests {
                 target: Some(Target::from_str(triple).unwrap()),
                 ..Default::default()
             };
-            let urls = from_manifest("manifest.json", &manifest, &config);
+            let urls = from_manifest("manifest.json", &manifest, &config).unwrap();
             assert_eq!(
                 urls.len(),
                 1,
