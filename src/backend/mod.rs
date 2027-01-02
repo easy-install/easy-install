@@ -152,9 +152,7 @@ impl Backend {
         match &config.remote {
             None => Ok(Self::local()),
             #[cfg(feature = "ssh")]
-            Some(remote) => Ok(Self::Ssh(Box::new(
-                SshHost::connect(remote.clone(), config.timeout).await?,
-            ))),
+            Some(remote) => Ok(Self::Ssh(Box::new(SshHost::connect(remote.clone()).await?))),
             #[cfg(not(feature = "ssh"))]
             Some(remote) => Err(err!(
                 "cannot install to {}: this build of ei was compiled without the `ssh` feature",

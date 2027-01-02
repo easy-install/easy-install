@@ -30,8 +30,10 @@ pub struct SshHost {
 }
 
 impl SshHost {
-    pub async fn connect(target: RemoteConfig, timeout_secs: u64) -> Result<Self> {
-        let client = target.connect(timeout_secs).await?;
+    /// Connect without an application-level timeout: a stalled TCP connect is
+    /// bounded by the OS socket timeout and the caller can cancel the install.
+    pub async fn connect(target: RemoteConfig) -> Result<Self> {
+        let client = target.connect_with_timeout(None).await?;
         let fs = client.fs();
         Ok(Self {
             client,

@@ -201,8 +201,17 @@ impl RemoteConfig {
     /// `sssh` directly.
     #[cfg(feature = "ssh")]
     pub async fn connect(&self, timeout_secs: u64) -> Result<Client> {
+        self.connect_with_timeout(Some(timeout_secs.max(1))).await
+    }
+
+    /// Connect over SSH with an optional TCP connect + SSH handshake timeout.
+    ///
+    /// `None` leaves the OS socket timeout and the caller's cancellation in
+    /// charge, so slow links are not cut off by an application-level cap.
+    #[cfg(feature = "ssh")]
+    pub async fn connect_with_timeout(&self, timeout_secs: Option<u64>) -> Result<Client> {
         let target = format!("{}@{}", self.user, self.host);
-        Client::connect_target(&target, self.port, self.auth()?, Some(timeout_secs.max(1)))
+        Client::connect_target(&target, self.port, self.auth()?, timeout_secs)
             .await
             .map_err(|e| err!("SSH connection to {} failed: {e}", self.label()))
     }
